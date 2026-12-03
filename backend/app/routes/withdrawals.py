@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
 from typing import List, Optional
 from datetime import datetime, timedelta
 import uuid
@@ -10,13 +10,43 @@ logger = logging.getLogger(__name__)
 
 from app.database import get_db
 from app.models.user import User
-from app.models.finance import Withdrawal, WithdrawalStatus, Transaction, TransactionType
+from app.models.finance import Withdrawal, WithdrawalStatus, Transaction, TransactionType, Deposit, DepositStatus
 from app.utils.auth import get_current_user
 from app.services.email import EmailService
 from pydantic import BaseModel
 from app.core.rate_limit import limiter
 
 router = APIRouter(prefix="/api/v1/withdrawals", tags=["withdrawals"])
+
+MIN_TOTAL_DEPOSIT_FOR_WITHDRAWAL = 100.0
+
+
+async def get_user_confirmed_deposit_total(user_id: str, db: AsyncSession) -> float:
+    """Return total USD value of confirmed deposits from the deposits table."""
+    stmt = select(
+        func.coalesce(func.sum(func.coalesce(Deposit.fiat_amount, Deposit.amount)), 0.0)
+    ).where(
+        Deposit.user_id == user_id,
+        Deposit.status == DepositStatus.CONFIRMED,
+    )
+    result = await db.execute(stmt)
+    return float(result.scalar() or 0.0)
+
+
+@router.get("/eligibility")
+async def get_withdrawal_eligibility(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Check whether the user has reached the minimum confirmed deposit threshold ($100) to withdraw."""
+    total_deposited = await get_user_confirmed_deposit_total(current_user.id, db)
+    remaining = max(0.0, MIN_TOTAL_DEPOSIT_FOR_WITHDRAWAL - total_deposited)
+    return {
+        "eligible": total_deposited >= MIN_TOTAL_DEPOSIT_FOR_WITHDRAWAL,
+        "total_deposited": round(total_deposited, 2),
+        "required_deposit": MIN_TOTAL_DEPOSIT_FOR_WITHDRAWAL,
+        "remaining_deposit": round(remaining, 2),
+    }
 
 class WithdrawalRequest(BaseModel):
     asset_symbol: str
@@ -59,6 +89,16 @@ async def request_withdrawal(
     from app.utils.auth import verify_totp
     if not verify_totp(current_user.two_factor_secret, withdrawal_data.two_fa_code):
         raise HTTPException(status_code=401, detail="Invalid 2FA code")
+
+    total_deposited = await get_user_confirmed_deposit_total(current_user.id, db)
+    if total_deposited < MIN_TOTAL_DEPOSIT_FOR_WITHDRAWAL:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"You must deposit at least ${MIN_TOTAL_DEPOSIT_FOR_WITHDRAWAL:.2f} in total before you can withdraw. "
+                f"Current confirmed deposits: ${total_deposited:.2f}."
+            ),
+        )
             
     asset_upper = withdrawal_data.asset_symbol.upper().strip()
     if asset_upper in ("USD", "USDT", "USDC", "DAI", "BUSD"):

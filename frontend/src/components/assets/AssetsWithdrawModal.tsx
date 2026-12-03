@@ -2,6 +2,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { api } from '@/lib/api';
 import { requestWithdrawal } from '@/lib/fundsApi';
 import { AssetsWithdrawModalPanel } from './AssetsWithdrawModalPanel';
 import { AssetsWithdrawModalSelectors } from './AssetsWithdrawModalSelectors';
@@ -71,6 +72,16 @@ export function AssetsWithdrawModal({
     setAmount('');
     setError(null);
     setSubmittedMessage(null);
+    api.get('/withdrawals/eligibility')
+      .then((res: any) => {
+        const elig = res?.data ?? res;
+        if (elig && elig.eligible === false) {
+          setError(
+            `Minimum $100.00 in confirmed deposits required to withdraw (current: $${Number(elig.total_deposited || 0).toFixed(2)}).`
+          );
+        }
+      })
+      .catch(() => {});
   }, [isOpen, initialAsset]);
 
   useEffect(() => {

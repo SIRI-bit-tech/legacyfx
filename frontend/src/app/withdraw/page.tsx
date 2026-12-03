@@ -13,6 +13,13 @@ interface WithdrawableAsset {
   feeRate: number;
 }
 
+interface WithdrawalEligibility {
+  eligible: boolean;
+  total_deposited: number;
+  required_deposit: number;
+  remaining_deposit: number;
+}
+
 const NETWORK_OPTIONS: Record<string, string[]> = {
   USD: ['USDT (TRC20)', 'USDT (ERC20)', 'USDT (BEP20)', 'BITCOIN'],
   USDT: ['TRC20', 'ERC20', 'BEP20'],
@@ -34,6 +41,7 @@ export default function WithdrawPage() {
   const [address, setAddress] = useState('');
   const [twoFACode, setTwoFACode] = useState('');
   const [assets, setAssets] = useState<WithdrawableAsset[]>([]);
+  const [eligibility, setEligibility] = useState<WithdrawalEligibility | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,8 +52,14 @@ export default function WithdrawPage() {
     if (!user?.id) return;
     setLoading(true);
     try {
-      const res: any = await api.get(`/funds/assets?userId=${encodeURIComponent(user.id)}`);
-      const rawAssets: any[] = res?.assets || res?.data?.assets || [];
+      const [assetsRes, eligRes]: [any, any] = await Promise.all([
+        api.get(`/funds/assets?userId=${encodeURIComponent(user.id)}`),
+        api.get('/withdrawals/eligibility').catch(() => null),
+      ]);
+      if (eligRes) {
+        setEligibility(eligRes?.data ?? eligRes);
+      }
+      const rawAssets: any[] = assetsRes?.assets || assetsRes?.data?.assets || [];
 
       const getAssetName = (symbol: string, fallbackName?: string) => {
         const names: Record<string, string> = {
@@ -180,6 +194,45 @@ export default function WithdrawPage() {
               className="bg-color-primary hover:bg-color-primary-hover text-black px-6 py-3 rounded-xl font-bold text-sm transition"
             >
               Enable 2FA
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (eligibility && !eligibility.eligible) {
+      const pct = Math.min(100, Math.round((eligibility.total_deposited / eligibility.required_deposit) * 100));
+      return (
+        <div className="max-w-2xl mx-auto p-8 text-center mt-12">
+          <div className="bg-bg-secondary border border-color-border p-8 rounded-3xl">
+            <div className="w-16 h-16 rounded-full bg-color-warning/20 flex items-center justify-center mx-auto mb-6">
+              <i className="pi pi-lock text-2xl text-color-warning"></i>
+            </div>
+            <h2 className="text-xl font-bold text-text-primary mb-3">Minimum Deposit Required to Withdraw</h2>
+            <p className="text-text-tertiary mb-6 leading-relaxed">
+              You have not reached the minimum total deposit of{' '}
+              <span className="text-text-primary font-bold">${eligibility.required_deposit.toFixed(2)}</span>{' '}
+              required to enable withdrawals (daily earnings and mining returns do not count toward this requirement).
+            </p>
+            <div className="bg-bg-tertiary border border-color-border rounded-2xl p-4 mb-6 text-left space-y-2">
+              <div className="flex justify-between text-xs">
+                <span className="text-text-secondary font-medium">Confirmed Deposits</span>
+                <span className="font-mono font-bold text-color-primary">
+                  ${eligibility.total_deposited.toFixed(2)} / ${eligibility.required_deposit.toFixed(2)}
+                </span>
+              </div>
+              <div className="w-full h-2 bg-bg-secondary rounded-full overflow-hidden">
+                <div className="h-full bg-color-primary transition-all" style={{ width: `${pct}%` }} />
+              </div>
+              <p className="text-[11px] text-text-tertiary">
+                Deposit <span className="text-text-primary font-semibold">${eligibility.remaining_deposit.toFixed(2)}</span> more to unlock withdrawals.
+              </p>
+            </div>
+            <button
+              onClick={() => globalThis.location.href = '/deposit'}
+              className="bg-color-primary hover:bg-color-primary-hover text-black px-6 py-3 rounded-xl font-bold text-sm transition"
+            >
+              Deposit Funds
             </button>
           </div>
         </div>
