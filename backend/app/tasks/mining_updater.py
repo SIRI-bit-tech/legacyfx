@@ -21,8 +21,8 @@ from sqlalchemy.engine import make_url
 settings = get_settings()
 # APScheduler SQLAlchemyJobStore needs a synchronous driver (psycopg2) and real credentials
 _url = make_url(settings.DATABASE_URL.strip().strip('"').strip("'"))
-if _url.drivername == "postgresql+asyncpg":
-    _url = _url.set(drivername="postgresql")
+if _url.drivername.startswith("postgres"):
+    _url = _url.set(drivername="postgresql+psycopg2")
 if _url.database and "%" in _url.database:
     _url = _url.set(database=urllib.parse.unquote(_url.database))
 if "neon.tech" in (_url.host or "") and "sslmode" not in _url.query:
