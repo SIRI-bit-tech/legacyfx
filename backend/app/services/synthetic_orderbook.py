@@ -36,10 +36,13 @@ class SyntheticOrderBookService:
             logger.error("Ably API key not configured (synthetic order book)")
             return
 
-        self.ably_client = AblyRest(api_key)
-        self.running = True
-        self.task = asyncio.create_task(self._broadcast_loop())
-        logger.info("Synthetic order book service started")
+        try:
+            self.ably_client = AblyRest(api_key)
+            self.running = True
+            self.task = asyncio.create_task(self._broadcast_loop())
+            logger.info("Synthetic order book service started")
+        except Exception as e:
+            logger.error(f"Failed to start synthetic order book service: {e}")
 
     async def stop(self):
         self.running = False

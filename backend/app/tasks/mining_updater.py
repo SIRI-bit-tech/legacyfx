@@ -5,7 +5,6 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
 
 from app.config import get_settings
 from app.database import async_session
@@ -16,17 +15,24 @@ from app.models.finance import Transaction, TransactionType
 
 logger = logging.getLogger(__name__)
 
+import urllib.parse
+from sqlalchemy import create_engine, select
 from sqlalchemy.engine import make_url
 settings = get_settings()
 # APScheduler SQLAlchemyJobStore needs a synchronous driver (psycopg2) and real credentials
-_url = make_url(settings.DATABASE_URL)
+_url = make_url(settings.DATABASE_URL.strip().strip('"').strip("'"))
 if _url.drivername == "postgresql+asyncpg":
     _url = _url.set(drivername="postgresql")
-SQLALCHEMY_SYNC_URL = _url.render_as_string(hide_password=False)
+if _url.database and "%" in _url.database:
+    _url = _url.set(database=urllib.parse.unquote(_url.database))
+if "neon.tech" in (_url.host or "") and "sslmode" not in _url.query:
+    _url = _url.update_query_dict({"sslmode": "require"})
+
+_sync_engine = create_engine(_url, pool_pre_ping=True)
 
 # Initialize Scheduler with persistent job store for multi-worker deployments
 jobstores = {
-    'default': SQLAlchemyJobStore(url=SQLALCHEMY_SYNC_URL)
+    'default': SQLAlchemyJobStore(engine=_sync_engine)
 }
 scheduler = AsyncIOScheduler(jobstores=jobstores)
 
