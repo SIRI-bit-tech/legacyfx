@@ -60,9 +60,16 @@ async def request_withdrawal(
     if not verify_totp(current_user.two_factor_secret, withdrawal_data.two_fa_code):
         raise HTTPException(status_code=401, detail="Invalid 2FA code")
             
-    usd_rate = 50000.0 if withdrawal_data.asset_symbol.upper() == "BTC" else 1.0
+    asset_upper = withdrawal_data.asset_symbol.upper().strip()
+    if asset_upper in ("USD", "USDT", "USDC", "DAI", "BUSD"):
+        usd_rate = 1.0
+    else:
+        from app.utils.market import get_live_price
+        usd_rate = await get_live_price(asset_upper)
+        if not usd_rate or usd_rate <= 0:
+            usd_rate = 50000.0 if asset_upper == "BTC" else 1.0
     usd_value = withdrawal_data.amount * usd_rate
-    
+
     if current_user.trading_balance < usd_value:
          raise HTTPException(status_code=400, detail="Insufficient trading balance")
 
@@ -106,12 +113,14 @@ async def request_withdrawal(
     await db.commit()
 
     try:
-        await EmailService.send_withdrawal_confirmation(
+        email_sent = await EmailService.send_withdrawal_confirmation(
             email=current_user.email,
             amount=str(withdrawal_data.amount),
             currency=withdrawal_data.asset_symbol.upper(),
             token=confirmation_token,
         )
+        if not email_sent:
+            raise RuntimeError("Email delivery returned False")
     except Exception as e:
         logger.error(f"Failed to send withdrawal confirmation email for {withdrawal_id}: {str(e)}")
         new_withdrawal.status = WithdrawalStatus.CANCELLED
@@ -184,8 +193,14 @@ async def cancel_withdrawal(
         
     withdrawal.status = WithdrawalStatus.CANCELLED
     
-    usd_rate = 50000.0 if withdrawal.asset_symbol == "BTC" else 1.0
-    usd_value = withdrawal.amount * usd_rate
+    tx_stmt = select(Transaction).where(Transaction.reference_id == withdrawal.id)
+    tx_result = await db.execute(tx_stmt)
+    orig_tx = tx_result.scalar_one_or_none()
+    if orig_tx and orig_tx.usd_amount is not None:
+        usd_value = abs(float(orig_tx.usd_amount))
+    else:
+        usd_rate = 50000.0 if withdrawal.asset_symbol == "BTC" else 1.0
+        usd_value = withdrawal.amount * usd_rate
     current_user.trading_balance += usd_value
     current_user.account_balance += usd_value
     
@@ -194,6 +209,7 @@ async def cancel_withdrawal(
 
 
 @router.get("/confirm")
+@router.post("/confirm")
 @limiter.limit("5/minute")
 async def confirm_withdrawal(
     request: Request,
