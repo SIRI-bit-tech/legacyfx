@@ -1,6 +1,7 @@
 fastapi
 uvicorn
-sqlalchemy
+sqlalchemy[asyncio]
+greenlet
 psycopg2-binary
 alembic
 pydantic
@@ -22,7 +23,6 @@ pydantic-extra-types
 python-multipart
 email-validator
 asyncpg
-alembic
 websockets
 apscheduler
 pytz
