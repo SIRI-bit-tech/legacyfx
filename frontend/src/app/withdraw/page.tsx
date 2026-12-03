@@ -83,7 +83,7 @@ export default function WithdrawPage() {
               You must enable 2FA on your account before you can request withdrawals. This is required for your security.
             </p>
             <button
-              onClick={() => globalThis.location.href = '/profile/security'}
+              onClick={() => globalThis.location.href = '/settings?tab=Security'}
               className="bg-color-primary hover:bg-color-primary-hover text-black px-6 py-3 rounded-xl font-bold text-sm transition"
             >
               Enable 2FA

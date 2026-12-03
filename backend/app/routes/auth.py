@@ -522,27 +522,27 @@ async def setup_2fa(
     import qrcode
     import io
     import base64
-    
+    import json
+
     secret = pyotp.random_base32()
-    current_user.two_factor_secret = secret
-    await db.commit()
-    
+    user_email = current_user.email
     otp_uri = pyotp.totp.TOTP(secret).provisioning_uri(
-        name=current_user.email, 
+        name=user_email,
         issuer_name="Prime Meridian Markets"
     )
-    
+
     img = qrcode.make(otp_uri)
     buffered = io.BytesIO()
     img.save(buffered, format="PNG")
     img_str = base64.b64encode(buffered.getvalue()).decode()
-    
+
     # Generate backup codes
     backup_codes = [str(uuid.uuid4())[:8] for _ in range(5)]
-    import json
+
+    current_user.two_factor_secret = secret
     current_user.backup_codes = json.dumps(backup_codes)
     await db.commit()
-    
+
     return {
         "secret": secret,
         "qr_code": f"data:image/png;base64,{img_str}",
@@ -556,12 +556,15 @@ async def enable_2fa(
     db: AsyncSession = Depends(get_db)
 ):
     import pyotp
-    code = request.get("code")
+    code = str(request.get("code") or "").strip().replace(" ", "")
     if not code:
         raise HTTPException(status_code=400, detail="Code is required")
-        
+
+    if not current_user.two_factor_secret:
+        raise HTTPException(status_code=400, detail="2FA setup has not been initialized. Please restart 2FA setup.")
+
     totp = pyotp.TOTP(current_user.two_factor_secret)
-    if totp.verify(code):
+    if totp.verify(code, valid_window=1):
         current_user.two_factor_enabled = True
         await db.commit()
         return {"message": "2FA enabled successfully"}

@@ -189,8 +189,10 @@ def generate_qr_code(uri: str) -> str:
 
 def verify_totp(secret: str, token: str) -> bool:
     """Verify TOTP token."""
+    if not secret or not token:
+        return False
     totp = pyotp.TOTP(secret)
-    return totp.verify(token)
+    return totp.verify(str(token).strip().replace(" ", ""), valid_window=1)
 
 
 def generate_backup_codes(count: int = 10) -> list[str]:

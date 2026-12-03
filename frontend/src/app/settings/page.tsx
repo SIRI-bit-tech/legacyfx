@@ -1,7 +1,8 @@
 'use client';
 
 import { DashboardLayout } from '../dashboard-layout';
-import { useEffect, useState, useCallback } from 'react';
+import { Suspense, useEffect, useState, useCallback } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useAuth } from '@/hooks/useAuth';
 import { api } from '@/lib/api';
 import { API_ENDPOINTS } from '@/constants';
@@ -12,10 +13,13 @@ import { ComplianceTab } from './components/ComplianceTab';
 import { TwoFAModal } from './components/TwoFAModal';
 import { AlertModal } from '@/components/shared/AlertModal';
 
-export default function SettingsPage() {
+const TABS = ['General', 'Security', 'Trading', 'Compliance', 'Notifications', 'API'];
+
+function SettingsContent() {
+   const searchParams = useSearchParams();
    const { user, refreshUser } = useAuth();
    const [activeTab, setActiveTab] = useState('General');
-   const tabs = ['General', 'Security', 'Trading', 'Compliance', 'Notifications', 'API'];
+   const tabs = TABS;
    const [updating, setUpdating] = useState(false);
    const [updateSuccess, setUpdateSuccess] = useState(false);
    const [updateError, setUpdateError] = useState<string | null>(null);
@@ -24,6 +28,16 @@ export default function SettingsPage() {
    const [showTwoFAModal, setShowTwoFAModal] = useState(false);
    const [twoFASetupData, setTwoFASetupData] = useState<any>(null);
    const [twoFACode, setTwoFACode] = useState('');
+   const [settingUp2FA, setSettingUp2FA] = useState(false);
+   const [enabling2FA, setEnabling2FA] = useState(false);
+
+   useEffect(() => {
+      const tabParam = searchParams.get('tab');
+      if (tabParam) {
+         const matched = TABS.find(t => t.toLowerCase() === tabParam.toLowerCase());
+         if (matched) setActiveTab(matched);
+      }
+   }, [searchParams]);
 
    // AlertModal state
    const [alertModal, setAlertModal] = useState<{
@@ -59,8 +73,8 @@ export default function SettingsPage() {
             api.get(API_ENDPOINTS.AUTH.LOGIN_HISTORY),
             api.get(API_ENDPOINTS.AUTH.TRUSTED_DEVICES)
          ]);
-         setLoginHistory(historyRes.data);
-         setTrustedDevices(devicesRes.data);
+         setLoginHistory(Array.isArray(historyRes) ? historyRes : (historyRes?.data || []));
+         setTrustedDevices(Array.isArray(devicesRes) ? devicesRes : (devicesRes?.data || []));
       } catch (err) {
          console.error('Failed to fetch security data:', err);
       }
@@ -106,7 +120,7 @@ export default function SettingsPage() {
          setTimeout(() => setUpdateSuccess(false), 3000);
       } catch (err: any) {
          console.error('Update failed:', err);
-         setUpdateError(err.response?.data?.detail || 'Failed to synchronize profile. Please check your connection.');
+         setUpdateError(err.response?.data?.detail || err.message || 'Failed to synchronize profile. Please check your connection.');
       } finally {
          setUpdating(false);
       }
@@ -130,30 +144,47 @@ export default function SettingsPage() {
          showAlert('Password Updated', 'Your password has been updated successfully.', 'success');
          e.currentTarget.reset();
       } catch (err: any) {
-         showAlert('Password Error', err.response?.data?.detail || 'Failed to update password.', 'error');
+         showAlert('Password Error', err.response?.data?.detail || err.message || 'Failed to update password.', 'error');
       }
    };
 
    const handleSetup2FA = async () => {
+      setSettingUp2FA(true);
       try {
          const res = await api.get(API_ENDPOINTS.AUTH.TWO_FA_SETUP);
-         setTwoFASetupData(res.data);
+         const setupData = res?.data ?? res;
+         if (!setupData?.secret || !setupData?.qr_code) {
+            throw new Error('Failed to load 2FA QR code and secret key.');
+         }
+         setTwoFASetupData(setupData);
+         setTwoFACode('');
          setShowTwoFAModal(true);
       } catch (err: any) {
          console.error('2FA Setup Error:', err);
-         showAlert('2FA Setup Failed', err.response?.data?.detail || 'Failed to initialize 2FA setup. Please try again.', 'error');
+         showAlert('2FA Setup Failed', err.response?.data?.detail || err.message || 'Failed to initialize 2FA setup. Please try again.', 'error');
+      } finally {
+         setSettingUp2FA(false);
       }
    };
 
    const handleEnable2FA = async () => {
+      const cleanCode = twoFACode.trim();
+      if (!cleanCode) {
+         showAlert('Validation Error', 'Please enter the 6-digit verification code from your authenticator app.', 'warning');
+         return;
+      }
+      setEnabling2FA(true);
       try {
-         await api.post(API_ENDPOINTS.AUTH.TWO_FA_ENABLE, { code: twoFACode });
+         await api.post(API_ENDPOINTS.AUTH.TWO_FA_ENABLE, { code: cleanCode });
          setShowTwoFAModal(false);
+         setTwoFACode('');
+         await refreshUser();
          showAlert('2FA Enabled', 'Two-factor authentication has been enabled on your account.', 'success');
-         setTimeout(() => globalThis.location.reload(), 1500);
       } catch (err: any) {
          console.error('2FA Enable Error:', err);
-         showAlert('2FA Verification Failed', err.response?.data?.detail || 'Invalid verification code or setup expired.', 'error');
+         showAlert('2FA Verification Failed', err.response?.data?.detail || err.message || 'Invalid verification code or setup expired.', 'error');
+      } finally {
+         setEnabling2FA(false);
       }
    };
 
@@ -163,11 +194,11 @@ export default function SettingsPage() {
 
       try {
          await api.post(API_ENDPOINTS.AUTH.TWO_FA_DISABLE, { password });
+         await refreshUser();
          showAlert('2FA Disabled', '2FA has been disabled on your account.', 'success');
-         setTimeout(() => globalThis.location.reload(), 1500);
       } catch (err: any) {
          console.error('2FA Disable Error:', err);
-         showAlert('2FA Error', err.response?.data?.detail || 'Failed to disable 2FA. Please verify your password.', 'error');
+         showAlert('2FA Error', err.response?.data?.detail || err.message || 'Failed to disable 2FA. Please verify your password.', 'error');
       }
    };
 
@@ -177,7 +208,7 @@ export default function SettingsPage() {
          setTrustedDevices(prev => prev.filter(d => d.id !== id));
       } catch (err: any) {
          console.error('Revoke Device Error:', err);
-         showAlert('Device Error', err.response?.data?.detail || 'Failed to revoke device access.', 'error');
+         showAlert('Device Error', err.response?.data?.detail || err.message || 'Failed to revoke device access.', 'error');
       }
    };
 
@@ -191,7 +222,7 @@ export default function SettingsPage() {
                localStorage.removeItem('token');
                globalThis.location.href = '/login';
             } catch (err: any) {
-               showAlert('Deletion Failed', err.response?.data?.detail || 'Failed to delete account. Please contact support.', 'error');
+               showAlert('Deletion Failed', err.response?.data?.detail || err.message || 'Failed to delete account. Please contact support.', 'error');
             }
          },
          'Delete Permanently'
@@ -268,6 +299,7 @@ export default function SettingsPage() {
                         onSetup2FA={handleSetup2FA}
                         onDisable2FA={handleDisable2FA}
                         onDeleteAccount={handleDeleteAccount}
+                        settingUp2FA={settingUp2FA}
                      />
                   )}
 
@@ -307,11 +339,15 @@ export default function SettingsPage() {
 
          <TwoFAModal
             show={showTwoFAModal}
-            onClose={() => setShowTwoFAModal(false)}
+            onClose={() => {
+               setShowTwoFAModal(false);
+               setTwoFACode('');
+            }}
             setupData={twoFASetupData}
             twoFACode={twoFACode}
             setTwoFACode={setTwoFACode}
             onEnable={handleEnable2FA}
+            enabling={enabling2FA}
          />
 
          <AlertModal
@@ -324,5 +360,19 @@ export default function SettingsPage() {
             confirmText={alertModal.confirmText}
          />
       </DashboardLayout>
+   );
+}
+
+export default function SettingsPage() {
+   return (
+      <Suspense fallback={
+         <DashboardLayout title="System Configuration" subtitle="Loading settings...">
+            <div className="flex items-center justify-center min-h-[60vh]">
+               <i className="pi pi-spin pi-spinner text-4xl text-color-primary"></i>
+            </div>
+         </DashboardLayout>
+      }>
+         <SettingsContent />
+      </Suspense>
    );
 }

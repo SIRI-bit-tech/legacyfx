@@ -11,6 +11,7 @@ interface SecurityTabProps {
    onSetup2FA: () => void;
    onDisable2FA: () => void;
    onDeleteAccount: () => void;
+   settingUp2FA?: boolean;
 }
 
 export const SecurityTab = ({
@@ -21,7 +22,8 @@ export const SecurityTab = ({
    onChangePassword,
    onSetup2FA,
    onDisable2FA,
-   onDeleteAccount
+   onDeleteAccount,
+   settingUp2FA = false,
 }: SecurityTabProps) => {
    return (
       <div className="space-y-8 animate-in fade-in duration-300">
@@ -41,8 +43,12 @@ export const SecurityTab = ({
                   Disable Security Layer
                </button>
             ) : (
-               <button onClick={onSetup2FA} className="bg-color-primary text-bg-primary px-8 py-3 rounded-xl font-black text-xs uppercase transition tracking-widest shadow-lg shadow-color-primary/20">
-                  Setup 2FA Protection
+               <button
+                  onClick={onSetup2FA}
+                  disabled={settingUp2FA}
+                  className="bg-color-primary text-bg-primary px-8 py-3 rounded-xl font-black text-xs uppercase transition tracking-widest shadow-lg shadow-color-primary/20 disabled:opacity-60"
+               >
+                  {settingUp2FA ? 'Generating QR Code...' : 'Setup 2FA Protection'}
                </button>
             )}
          </div>
@@ -70,20 +76,28 @@ export const SecurityTab = ({
             <div className="bg-bg-secondary border border-color-border rounded-3xl p-8 shadow-xl overflow-hidden flex flex-col">
                <h3 className="text-xl font-bold text-text-primary mb-6">Login History</h3>
                <div className="space-y-4 flex-1 overflow-y-auto max-h-[400px] pr-2 custom-scrollbar">
-                  {loginHistory.map((login, idx) => (
-                     <div key={login.id || `${login.ip_address}-${login.created_at}`} className="flex items-center justify-between p-4 bg-bg-tertiary rounded-2xl border border-color-border/50">
-                        <div className="flex items-center gap-4">
-                           <div className="w-10 h-10 rounded-xl bg-bg-secondary flex items-center justify-center text-text-tertiary">
-                              <i className={`pi pi-${login.device_type === 'mobile' ? 'mobile' : 'desktop'} text-lg`}></i>
+                  {loginHistory.map((login, idx) => {
+                     const ts = login.login_timestamp || login.created_at;
+                     const label = login.browser
+                        ? `${login.browser} on ${login.os || 'Unknown OS'}`
+                        : (login.user_agent ? login.user_agent.slice(0, 48) : 'Web Session');
+                     return (
+                        <div key={login.id || `${login.ip_address}-${ts || idx}`} className="flex items-center justify-between p-4 bg-bg-tertiary rounded-2xl border border-color-border/50">
+                           <div className="flex items-center gap-4">
+                              <div className="w-10 h-10 rounded-xl bg-bg-secondary flex items-center justify-center text-text-tertiary">
+                                 <i className={`pi pi-${login.device_type === 'mobile' ? 'mobile' : 'desktop'} text-lg`}></i>
+                              </div>
+                              <div>
+                                 <p className="font-bold text-sm text-text-primary">{label}</p>
+                                 <p className="text-[10px] text-text-tertiary font-black uppercase">
+                                    {login.ip_address || 'Unknown IP'} • {ts ? new Date(ts).toLocaleString() : 'Recent'}
+                                 </p>
+                              </div>
                            </div>
-                           <div>
-                              <p className="font-bold text-sm text-text-primary">{login.browser} on {login.os}</p>
-                              <p className="text-[10px] text-text-tertiary font-black uppercase">{login.ip_address} • {new Date(login.created_at).toLocaleString()}</p>
-                           </div>
+                           {idx === 0 && <span className="text-[10px] font-black uppercase text-color-primary bg-color-primary/10 px-2 py-1 rounded-md">Current</span>}
                         </div>
-                        {idx === 0 && <span className="text-[10px] font-black uppercase text-color-primary bg-color-primary/10 px-2 py-1 rounded-md">Current</span>}
-                     </div>
-                  ))}
+                     );
+                  })}
                   {loginHistory.length === 0 && <p className="text-center text-text-tertiary py-4">No recent activity found.</p>}
                </div>
             </div>
