@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query, Body
+import html
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, update
 import sqlalchemy as sa
@@ -473,8 +474,17 @@ async def approve_withdrawal(
     return {"message": "Withdrawal approved and completed"}
 
 
-async def _reverse_withdrawal_impl(withdrawal_id: str, db: AsyncSession):
-    """Reverse/reject a withdrawal and refund the deducted USD value back to the user's account."""
+class ReverseWithdrawalRequest(BaseModel):
+    reason: Optional[str] = None
+
+
+async def _reverse_withdrawal_impl(
+    withdrawal_id: str,
+    reason: Optional[str],
+    background_tasks: BackgroundTasks,
+    db: AsyncSession,
+):
+    """Reverse/reject a withdrawal, refund the deducted USD value, and notify the user by email."""
     stmt = select(Withdrawal).where(Withdrawal.id == withdrawal_id).with_for_update()
     result = await db.execute(stmt)
     withdrawal = result.scalar_one_or_none()
@@ -504,11 +514,13 @@ async def _reverse_withdrawal_impl(withdrawal_id: str, db: AsyncSession):
         usd_rate = 95000.0 if withdrawal.asset_symbol == "BTC" else 1.0
         usd_value = float(withdrawal.amount) * usd_rate
 
+    clean_reason = (reason or "").strip() or "Withdrawal request could not be processed."
+
     user.trading_balance = (user.trading_balance or 0.0) + usd_value
     user.account_balance = (user.account_balance or 0.0) + usd_value
 
     withdrawal.status = WithdrawalStatus.REJECTED
-    withdrawal.rejection_reason = "Reversed by admin"
+    withdrawal.rejection_reason = clean_reason
     withdrawal.confirmation_token = None
 
     if orig_tx:
@@ -519,16 +531,45 @@ async def _reverse_withdrawal_impl(withdrawal_id: str, db: AsyncSession):
         user_id=user.id,
         type="WITHDRAWAL",
         title="Withdrawal Reversed",
-        message=f"Your withdrawal of {withdrawal.amount} {withdrawal.asset_symbol} (${usd_value:,.2f} USD) has been reversed and returned to your account balance.",
+        message=(
+            f"Your withdrawal of {withdrawal.amount} {withdrawal.asset_symbol} (${usd_value:,.2f} USD) "
+            f"has been reversed and returned to your account balance. Reason: {clean_reason}"
+        ),
         is_read=False,
         created_at=datetime.utcnow(),
     )
     db.add(notification)
 
     await db.commit()
+
+    safe_reason = html.escape(clean_reason).replace("\n", "<br/>")
+    email_message = (
+        f"Hello,<br/><br/>"
+        f"Your withdrawal request of <b>{withdrawal.amount} {withdrawal.asset_symbol}</b> "
+        f"(<b>${usd_value:,.2f} USD</b>) has been reversed and the full amount has been returned to your trading balance.<br/><br/>"
+        f'<div style="background-color: #f4f4f5; border-left: 4px solid #D4AF37; padding: 14px; border-radius: 4px; margin: 16px 0;">'
+        f'<b>Reason:</b><br/>{safe_reason}'
+        f"</div><br/>"
+        f"Your updated trading balance is now <b>${user.trading_balance:,.2f} USD</b>.<br/><br/>"
+        f"If you have any questions, please contact support."
+    )
+    email_html = create_email_template(
+        title="Withdrawal Reversed & Refunded",
+        message=email_message,
+        code=None,
+        escape_html=False,
+    )
+    background_tasks.add_task(
+        send_email,
+        user.email,
+        "Withdrawal Reversed & Refunded - Prime Meridian Markets",
+        email_html,
+    )
+
     return {
-        "message": "Withdrawal reversed and funds returned to user account",
+        "message": "Withdrawal reversed, funds returned, and notification email sent",
         "refunded_usd": usd_value,
+        "reason": clean_reason,
         "trading_balance": user.trading_balance,
         "account_balance": user.account_balance,
     }
@@ -537,21 +578,35 @@ async def _reverse_withdrawal_impl(withdrawal_id: str, db: AsyncSession):
 @router.post("/withdrawals/{withdrawal_id}/reverse")
 async def reverse_withdrawal(
     withdrawal_id: str,
+    background_tasks: BackgroundTasks,
+    payload: Optional[ReverseWithdrawalRequest] = Body(default=None),
     db: AsyncSession = Depends(get_db),
     _ = Depends(require_admin),
 ):
-    """Admin reverses a withdrawal and credits the funds back to the user."""
-    return await _reverse_withdrawal_impl(withdrawal_id, db)
+    """Admin reverses a withdrawal with a reason, refunds the user, and sends an email."""
+    return await _reverse_withdrawal_impl(
+        withdrawal_id,
+        payload.reason if payload else None,
+        background_tasks,
+        db,
+    )
 
 
 @router.post("/withdrawals/{withdrawal_id}/reject")
 async def reject_withdrawal(
     withdrawal_id: str,
+    background_tasks: BackgroundTasks,
+    payload: Optional[ReverseWithdrawalRequest] = Body(default=None),
     db: AsyncSession = Depends(get_db),
     _ = Depends(require_admin),
 ):
-    """Admin rejects/reverses a withdrawal and credits the funds back to the user."""
-    return await _reverse_withdrawal_impl(withdrawal_id, db)
+    """Admin rejects/reverses a withdrawal with a reason, refunds the user, and sends an email."""
+    return await _reverse_withdrawal_impl(
+        withdrawal_id,
+        payload.reason if payload else None,
+        background_tasks,
+        db,
+    )
 
 @router.get("/mining/subscriptions")
 async def get_mining_subscriptions(

@@ -38,9 +38,9 @@ export function useAdminWithdrawals() {
     }
   };
 
-  const reject = async (id: string) => {
+  const reject = async (id: string, reason?: string) => {
     try {
-      await adminWithdrawalsApi.reject(id);
+      await adminWithdrawalsApi.reject(id, reason);
       await fetchWithdrawals();
       return true;
     } catch (err: any) {
@@ -49,9 +49,9 @@ export function useAdminWithdrawals() {
     }
   };
 
-  const reverse = async (id: string) => {
+  const reverse = async (id: string, reason?: string) => {
     try {
-      await adminWithdrawalsApi.reverse(id);
+      await adminWithdrawalsApi.reverse(id, reason);
       await fetchWithdrawals();
       return true;
     } catch (err: any) {
