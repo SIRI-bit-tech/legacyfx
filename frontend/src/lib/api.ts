@@ -1,5 +1,6 @@
 import axios, { AxiosInstance, AxiosResponse } from 'axios';
 import { API_BASE_URL } from '@/constants';
+import { normalizeUtcDates } from '@/lib/date';
 
 /**
  * Typed API client interface
@@ -80,7 +81,7 @@ const processQueue = (error: any, token: string | null = null) => {
 
 // Interceptor to handle errors globally and extract data
 axiosInstance.interceptors.response.use(
-    (response) => response.data,
+    (response) => normalizeUtcDates(response.data),
     async (error) => {
         const originalRequest = error.config;
         

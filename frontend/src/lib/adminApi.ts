@@ -1,5 +1,6 @@
 // Admin API client — uses admin_token stored separately from user token
 import { API_BASE_URL } from '@/constants';
+import { normalizeUtcDates } from '@/lib/date';
 
 const ADMIN_TOKEN_KEY = 'admin_token';
 
@@ -39,7 +40,8 @@ async function adminFetch<T>(path: string, options: RequestInit = {}): Promise<T
   }
 
   if (res.status === 204) return undefined as T;
-  return res.json();
+  const data = await res.json();
+  return normalizeUtcDates(data) as T;
 }
 
 export const adminApi = {

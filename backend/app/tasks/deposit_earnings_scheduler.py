@@ -38,7 +38,7 @@ async def process_daily_deposit_earnings(db: AsyncSession = None, user_id: str =
         should_close_db = True
 
     try:
-        today_date = datetime.utcnow().date()
+        now_utc = datetime.utcnow()
         
         stmt = select(Deposit, User).join(
             User, Deposit.user_id == User.id
@@ -72,31 +72,32 @@ async def process_daily_deposit_earnings(db: AsyncSession = None, user_id: str =
             deposit_details = []
             
             for deposit in deposits:
-                # Determine baseline reference date
-                if deposit.last_earning_payout_at:
-                    start_ref = deposit.last_earning_payout_at
-                elif deposit.confirmed_at:
-                    start_ref = deposit.confirmed_at
-                else:
-                    start_ref = deposit.created_at or datetime.utcnow()
-                    
-                last_paid_date = start_ref.date()
-                days_missed = (today_date - last_paid_date).days
-                
-                if days_missed <= 0:
+                # Determine baseline reference timestamp (UTC naive)
+                start_ref = (
+                    deposit.last_earning_payout_at
+                    or deposit.confirmed_at
+                    or deposit.created_at
+                    or now_utc
+                )
+                if start_ref.tzinfo is not None:
+                    start_ref = start_ref.replace(tzinfo=None)
+
+                elapsed_seconds = (now_utc - start_ref).total_seconds()
+                days_due = int(elapsed_seconds // 86400)
+
+                if days_due <= 0:
                     continue
-                    
-                daily_payout_amount = 25.0  # $25.00 every day
+
+                daily_payout_amount = 25.0  # $25.00 every 24 hours
                 deposit_total_earned = 0.0
-                
-                # Catch up every single missed day
-                for d in range(1, days_missed + 1):
-                    payout_day = last_paid_date + timedelta(days=d)
-                    payout_timestamp = datetime.combine(payout_day, datetime.min.time().replace(hour=8))
-                    
+
+                # Catch up every full 24h cycle elapsed since baseline
+                for d in range(1, days_due + 1):
+                    payout_timestamp = start_ref + timedelta(days=d)
+
                     deposit_total_earned += daily_payout_amount
                     payouts_count += 1
-                    
+
                     # Log individual transaction for auditing & ledger
                     tx = Transaction(
                         id=str(uuid.uuid4()),
@@ -112,13 +113,13 @@ async def process_daily_deposit_earnings(db: AsyncSession = None, user_id: str =
                     )
                     db.add(tx)
 
-                # Update deposit payout timestamp to now
-                deposit.last_earning_payout_at = datetime.utcnow()
+                # Advance payout anchor by exact 24h multiples so daily timing stays consistent
+                deposit.last_earning_payout_at = start_ref + timedelta(days=days_due)
                 user_payout_total += deposit_total_earned
-                
+
                 usd_val = deposit.fiat_amount if deposit.fiat_amount is not None else deposit.amount
                 deposit_details.append(
-                    f"• {deposit.amount} {deposit.asset_symbol} (valued at ${usd_val:.2f}): credited ${deposit_total_earned:.2f} ({days_missed} day(s) @ $25.00/day)"
+                    f"• {deposit.amount} {deposit.asset_symbol} (valued at ${usd_val:.2f}): credited ${deposit_total_earned:.2f} ({days_due} day(s) @ $25.00/day)"
                 )
 
             if user_payout_total > 0:
