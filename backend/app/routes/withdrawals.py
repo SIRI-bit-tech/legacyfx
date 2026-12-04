@@ -3,6 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from typing import List, Optional
 from datetime import datetime, timedelta
+import re
 import uuid
 import logging
 
@@ -19,6 +20,80 @@ from app.core.rate_limit import limiter
 router = APIRouter(prefix="/api/v1/withdrawals", tags=["withdrawals"])
 
 MIN_TOTAL_DEPOSIT_FOR_WITHDRAWAL = 100.0
+
+FALLBACK_USD_PRICES = {
+    "BTC": 95000.0,
+    "ETH": 3500.0,
+    "SOL": 200.0,
+    "BNB": 600.0,
+    "TRX": 0.20,
+    "LTC": 100.0,
+    "XRP": 2.0,
+}
+
+
+def validate_wallet_address(network: Optional[str], address: str) -> None:
+    """Validate destination address format against the chosen blockchain network."""
+    addr = (address or "").strip()
+    net = (network or "").upper().strip()
+
+    if not addr:
+        raise HTTPException(status_code=400, detail="Destination wallet address is required.")
+
+    is_trc20 = bool(re.match(r"^T[1-9A-HJ-NP-Za-km-z]{33}$", addr))
+    is_evm = bool(re.match(r"^0x[a-fA-F0-9]{40}$", addr))
+    is_btc = bool(re.match(r"^(1[a-km-zA-HJ-NP-Z1-9]{25,34}|3[a-km-zA-HJ-NP-Z1-9]{25,34}|bc1[a-zA-HJ-NP-Z0-9]{25,62})$", addr))
+    is_sol = bool(re.match(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$", addr)) and not addr.startswith("0x")
+    is_ltc = bool(re.match(r"^([LM3][a-km-zA-HJ-NP-Z1-9]{26,33}|ltc1[a-z0-9]{39,59})$", addr))
+    is_xrp = bool(re.match(r"^r[1-9A-HJ-NP-Za-km-z]{24,34}$", addr))
+
+    def wrong_network_hint() -> str:
+        if is_evm:
+            return "That looks like an ERC20/BEP20 (0x...) address"
+        if is_trc20:
+            return "That looks like a TRC20/TRON (T...) address"
+        if is_btc:
+            return "That looks like a Bitcoin address"
+        if is_xrp:
+            return "That looks like an XRP (r...) address"
+        return "The address format is invalid"
+
+    if "TRC20" in net or net == "TRON":
+        if not is_trc20:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{wrong_network_hint()}, not a TRC20/TRON address. TRC20/TRON addresses start with 'T' and are 34 characters long.",
+            )
+    elif "ERC20" in net or "BEP20" in net or net == "ETHEREUM":
+        if not is_evm:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{wrong_network_hint()}, not an {net} address. {net} addresses must start with '0x' followed by 40 hex characters.",
+            )
+    elif "BITCOIN" in net or net == "BTC":
+        if not is_btc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{wrong_network_hint()}, not a Bitcoin address. Bitcoin addresses start with '1', '3', or 'bc1'.",
+            )
+    elif "SOLANA" in net or net == "SOL":
+        if not is_sol:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{wrong_network_hint()}, not a Solana address. Solana addresses are 32–44 Base58 characters.",
+            )
+    elif "LITECOIN" in net or net == "LTC":
+        if not is_ltc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{wrong_network_hint()}, not a Litecoin address. LTC addresses start with 'L', 'M', '3', or 'ltc1'.",
+            )
+    elif "RIPPLE" in net or net == "XRP":
+        if not is_xrp:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{wrong_network_hint()}, not an XRP address. XRP addresses start with 'r' and are 25–35 characters long.",
+            )
 
 
 async def get_user_confirmed_deposit_total(user_id: str, db: AsyncSession) -> float:
@@ -100,14 +175,20 @@ async def request_withdrawal(
             ),
         )
             
+    validate_wallet_address(withdrawal_data.blockchain_network, withdrawal_data.destination_address)
+
     asset_upper = withdrawal_data.asset_symbol.upper().strip()
     if asset_upper in ("USD", "USDT", "USDC", "DAI", "BUSD"):
         usd_rate = 1.0
     else:
         from app.utils.market import get_live_price
-        usd_rate = await get_live_price(asset_upper)
+        try:
+            usd_rate = await get_live_price(asset_upper)
+        except Exception as e:
+            logger.warning(f"Live price lookup failed for withdrawal {asset_upper}: {e}")
+            usd_rate = FALLBACK_USD_PRICES.get(asset_upper, 0.0)
         if not usd_rate or usd_rate <= 0:
-            usd_rate = 50000.0 if asset_upper == "BTC" else 1.0
+            raise HTTPException(status_code=400, detail=f"Unable to price {asset_upper} for withdrawal right now.")
     usd_value = withdrawal_data.amount * usd_rate
 
     if current_user.trading_balance < usd_value:
@@ -144,8 +225,9 @@ async def request_withdrawal(
         asset_symbol=withdrawal_data.asset_symbol.upper(),
         amount=-withdrawal_data.amount,
         usd_amount=-usd_value,
-        description=f"Withdrawal {withdrawal_data.asset_symbol}",
-        reference_id=withdrawal_id
+        description=f"Withdrawal {withdrawal_data.asset_symbol.upper()} ({withdrawal_data.blockchain_network or 'On-chain'})",
+        reference_id=withdrawal_id,
+        status="PENDING",
     )
     
     db.add(new_withdrawal)
@@ -241,6 +323,8 @@ async def cancel_withdrawal(
     else:
         usd_rate = 50000.0 if withdrawal.asset_symbol == "BTC" else 1.0
         usd_value = withdrawal.amount * usd_rate
+    if orig_tx:
+        orig_tx.status = "CANCELLED"
     current_user.trading_balance += usd_value
     current_user.account_balance += usd_value
     

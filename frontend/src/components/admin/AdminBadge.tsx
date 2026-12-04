@@ -15,7 +15,7 @@ const VARIANT_CLASSES: Record<BadgeVariant, string> = {
 function statusToVariant(status: string): BadgeVariant {
   const s = status.toLowerCase().replace(/_/g, '');
   if (['confirmed', 'active', 'filled', 'completed', 'approved', 'verified'].some((v) => s.includes(v))) return 'success';
-  if (['failed', 'rejected', 'suspended', 'cancelled'].some((v) => s.includes(v))) return 'danger';
+  if (['failed', 'rejected', 'suspended', 'cancelled', 'reversed'].some((v) => s.includes(v))) return 'danger';
   if (['pending', 'processing', 'awaiting', 'unverified'].some((v) => s.includes(v))) return 'warning';
   if (['buy', 'deposit'].some((v) => s.includes(v))) return 'success';
   if (['sell', 'withdraw'].some((v) => s.includes(v))) return 'danger';

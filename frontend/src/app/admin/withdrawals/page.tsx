@@ -1,6 +1,7 @@
 // Admin withdrawals management page — filter and approve/reject user withdrawals
 'use client';
 
+import { useState } from 'react';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { AdminAuthGuard } from '@/components/admin/AdminAuthGuard';
 import { AdminTable, TableColumn } from '@/components/admin/AdminTable';
@@ -9,7 +10,23 @@ import { AdminFilters, FilterField } from '@/components/admin/AdminFilters';
 import { useAdminWithdrawals } from '@/hooks/admin/useAdminWithdrawals';
 
 export default function AdminWithdrawalsPage() {
-  const { withdrawals, loading, filters, setFilters, approve, reject } = useAdminWithdrawals();
+  const { withdrawals, loading, error, filters, setFilters, approve, reverse } = useAdminWithdrawals();
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const handleApprove = async (id: string) => {
+    setBusyId(id);
+    await approve(id);
+    setBusyId(null);
+  };
+
+  const handleReverse = async (w: any) => {
+    if (!confirm(`Reverse withdrawal of ${w.amount} ${w.asset_symbol} for ${w.user_email || 'this user'} and refund it to their balance?`)) {
+      return;
+    }
+    setBusyId(w.id);
+    await reverse(w.id);
+    setBusyId(null);
+  };
 
   const filterFields: FilterField[] = [
     {
@@ -17,9 +34,16 @@ export default function AdminWithdrawalsPage() {
       type: 'select',
       placeholder: 'All Assets',
       options: [
+        { label: 'USD', value: 'USD' },
+        { label: 'USDT', value: 'USDT' },
         { label: 'BTC', value: 'BTC' },
         { label: 'ETH', value: 'ETH' },
-        { label: 'USDT', value: 'USDT' },
+        { label: 'USDC', value: 'USDC' },
+        { label: 'SOL', value: 'SOL' },
+        { label: 'BNB', value: 'BNB' },
+        { label: 'TRX', value: 'TRX' },
+        { label: 'LTC', value: 'LTC' },
+        { label: 'XRP', value: 'XRP' },
       ],
     },
     {
@@ -31,7 +55,8 @@ export default function AdminWithdrawalsPage() {
         { label: 'Pending Approval', value: 'PENDING_APPROVAL' },
         { label: 'Processing', value: 'PROCESSING' },
         { label: 'Completed', value: 'COMPLETED' },
-        { label: 'Rejected', value: 'REJECTED' },
+        { label: 'Reversed / Rejected', value: 'REJECTED' },
+        { label: 'Cancelled', value: 'CANCELLED' },
       ],
     },
   ];
@@ -73,26 +98,32 @@ export default function AdminWithdrawalsPage() {
     {
       key: 'actions',
       header: '',
-      render: (w) => (
-        <div className="flex items-center justify-end gap-2">
-          {w.status === 'PENDING_APPROVAL' && (
-            <>
+      render: (w) => {
+        const canReverse = ['AWAITING_CONFIRMATION', 'PENDING_2FA', 'PENDING_APPROVAL', 'PROCESSING', 'COMPLETED'].includes(w.status);
+        const isBusy = busyId === w.id;
+        return (
+          <div className="flex items-center justify-end gap-2">
+            {w.status === 'PENDING_APPROVAL' && (
               <button
-                onClick={() => approve(w.id)}
-                className="bg-color-primary text-bg-primary px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest hover:bg-color-primary-hover transition"
+                onClick={() => handleApprove(w.id)}
+                disabled={isBusy}
+                className="bg-color-primary text-bg-primary px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest hover:bg-color-primary-hover transition disabled:opacity-50"
               >
-                Approve
+                {isBusy ? '...' : 'Approve'}
               </button>
+            )}
+            {canReverse && (
               <button
-                onClick={() => reject(w.id)}
-                className="bg-bg-tertiary text-color-danger border border-color-danger/30 px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest hover:bg-color-danger/10 transition"
+                onClick={() => handleReverse(w)}
+                disabled={isBusy}
+                className="bg-bg-tertiary text-color-danger border border-color-danger/30 px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest hover:bg-color-danger/10 transition disabled:opacity-50"
               >
-                Reject
+                {isBusy ? 'Reversing...' : 'Reverse'}
               </button>
-            </>
-          )}
-        </div>
-      ),
+            )}
+          </div>
+        );
+      },
       className: 'text-right',
     },
   ];
@@ -100,6 +131,11 @@ export default function AdminWithdrawalsPage() {
   return (
     <AdminAuthGuard>
       <AdminLayout title="Withdrawals">
+        {error && (
+          <div className="mb-4 bg-color-danger/10 border border-color-danger/30 text-color-danger px-4 py-3 rounded-xl text-xs font-bold">
+            {error}
+          </div>
+        )}
         <div className="mb-6">
           <AdminFilters
             fields={filterFields}

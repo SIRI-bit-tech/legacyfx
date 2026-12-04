@@ -449,18 +449,109 @@ async def approve_withdrawal(
     _ = Depends(require_admin)
 ):
     """Admin approves a pending withdrawal."""
-    stmt = select(Withdrawal).where(Withdrawal.id == withdrawal_id)
+    stmt = select(Withdrawal).where(Withdrawal.id == withdrawal_id).with_for_update()
     result = await db.execute(stmt)
     withdrawal = result.scalar_one_or_none()
     
-    if not withdrawal or withdrawal.status != WithdrawalStatus.PENDING_APPROVAL:
+    if not withdrawal or withdrawal.status not in [WithdrawalStatus.PENDING_APPROVAL, WithdrawalStatus.PROCESSING]:
         raise HTTPException(status_code=400, detail="Invalid withdrawal or already processed")
         
-    withdrawal.status = WithdrawalStatus.PROCESSING
-    # In real app, trigger blockchain tx here
+    withdrawal.status = WithdrawalStatus.COMPLETED
+    withdrawal.approved_at = withdrawal.approved_at or datetime.utcnow()
+    withdrawal.completed_at = datetime.utcnow()
+
+    tx_stmt = select(Transaction).where(
+        Transaction.reference_id == withdrawal.id,
+        Transaction.type == TransactionType.WITHDRAWAL,
+    )
+    tx_res = await db.execute(tx_stmt)
+    orig_tx = tx_res.scalar_one_or_none()
+    if orig_tx:
+        orig_tx.status = "COMPLETED"
     
     await db.commit()
-    return {"message": "Withdrawal approved and moved to processing"}
+    return {"message": "Withdrawal approved and completed"}
+
+
+async def _reverse_withdrawal_impl(withdrawal_id: str, db: AsyncSession):
+    """Reverse/reject a withdrawal and refund the deducted USD value back to the user's account."""
+    stmt = select(Withdrawal).where(Withdrawal.id == withdrawal_id).with_for_update()
+    result = await db.execute(stmt)
+    withdrawal = result.scalar_one_or_none()
+
+    if not withdrawal:
+        raise HTTPException(status_code=404, detail="Withdrawal not found")
+
+    if withdrawal.status in [WithdrawalStatus.REJECTED, WithdrawalStatus.CANCELLED]:
+        raise HTTPException(status_code=400, detail="Withdrawal has already been reversed or cancelled")
+
+    u_stmt = select(User).where(User.id == withdrawal.user_id).with_for_update()
+    u_result = await db.execute(u_stmt)
+    user = u_result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    tx_stmt = select(Transaction).where(
+        Transaction.reference_id == withdrawal.id,
+        Transaction.type == TransactionType.WITHDRAWAL,
+    )
+    tx_res = await db.execute(tx_stmt)
+    orig_tx = tx_res.scalar_one_or_none()
+
+    if orig_tx and orig_tx.usd_amount is not None:
+        usd_value = abs(float(orig_tx.usd_amount))
+    else:
+        usd_rate = 95000.0 if withdrawal.asset_symbol == "BTC" else 1.0
+        usd_value = float(withdrawal.amount) * usd_rate
+
+    user.trading_balance = (user.trading_balance or 0.0) + usd_value
+    user.account_balance = (user.account_balance or 0.0) + usd_value
+
+    withdrawal.status = WithdrawalStatus.REJECTED
+    withdrawal.rejection_reason = "Reversed by admin"
+    withdrawal.confirmation_token = None
+
+    if orig_tx:
+        orig_tx.status = "REVERSED"
+
+    notification = Notification(
+        id=str(uuid.uuid4()),
+        user_id=user.id,
+        type="WITHDRAWAL",
+        title="Withdrawal Reversed",
+        message=f"Your withdrawal of {withdrawal.amount} {withdrawal.asset_symbol} (${usd_value:,.2f} USD) has been reversed and returned to your account balance.",
+        is_read=False,
+        created_at=datetime.utcnow(),
+    )
+    db.add(notification)
+
+    await db.commit()
+    return {
+        "message": "Withdrawal reversed and funds returned to user account",
+        "refunded_usd": usd_value,
+        "trading_balance": user.trading_balance,
+        "account_balance": user.account_balance,
+    }
+
+
+@router.post("/withdrawals/{withdrawal_id}/reverse")
+async def reverse_withdrawal(
+    withdrawal_id: str,
+    db: AsyncSession = Depends(get_db),
+    _ = Depends(require_admin),
+):
+    """Admin reverses a withdrawal and credits the funds back to the user."""
+    return await _reverse_withdrawal_impl(withdrawal_id, db)
+
+
+@router.post("/withdrawals/{withdrawal_id}/reject")
+async def reject_withdrawal(
+    withdrawal_id: str,
+    db: AsyncSession = Depends(get_db),
+    _ = Depends(require_admin),
+):
+    """Admin rejects/reverses a withdrawal and credits the funds back to the user."""
+    return await _reverse_withdrawal_impl(withdrawal_id, db)
 
 @router.get("/mining/subscriptions")
 async def get_mining_subscriptions(

@@ -26,11 +26,19 @@ export default function TransactionsPage() {
 
   const getStatusColor = (status: string) => {
     switch (status.toUpperCase()) {
-      case 'COMPLETED': return 'bg-color-success/10 text-color-success border-color-success/20';
-      case 'PENDING': return 'bg-color-warning/10 text-color-warning border-color-warning/20';
-      case 'REJECTED': 
-      case 'FAILED': return 'bg-color-danger/10 text-color-danger border-color-danger/20';
-      default: return 'bg-bg-tertiary text-text-tertiary border-color-border';
+      case 'COMPLETED':
+        return 'bg-color-success/10 text-color-success border-color-success/20';
+      case 'PENDING':
+      case 'AWAITING_CONFIRMATION':
+      case 'PROCESSING':
+        return 'bg-color-warning/10 text-color-warning border-color-warning/20';
+      case 'REJECTED':
+      case 'FAILED':
+      case 'CANCELLED':
+      case 'REVERSED':
+        return 'bg-color-danger/10 text-color-danger border-color-danger/20';
+      default:
+        return 'bg-bg-tertiary text-text-tertiary border-color-border';
     }
   };
 
@@ -79,7 +87,14 @@ export default function TransactionsPage() {
         <td className="px-6 py-4 font-bold text-text-primary">
           {t.asset_symbol}
         </td>
-        <td className="px-6 py-4 text-right font-bold text-text-primary">
+        <td
+          className={`px-6 py-4 text-right font-bold ${
+            Number(t.amount) < 0 || t.type === 'WITHDRAWAL' || t.type === 'DEBIT'
+              ? 'text-color-danger'
+              : 'text-color-success'
+          }`}
+        >
+          {Number(t.amount) > 0 && t.type !== 'WITHDRAWAL' && t.type !== 'DEBIT' ? '+' : ''}
           {t.amount.toLocaleString()}{" "}
           <span className="text-[10px] text-text-tertiary">{t.asset_symbol}</span>
         </td>

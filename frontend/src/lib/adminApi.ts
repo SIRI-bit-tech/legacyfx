@@ -102,6 +102,7 @@ export const adminWithdrawalsApi = {
   list: () => adminApi.get<any[]>('/admin/withdrawals'),
   approve: (id: string) => adminApi.post(`/admin/withdrawals/${id}/approve`),
   reject: (id: string) => adminApi.post(`/admin/withdrawals/${id}/reject`),
+  reverse: (id: string) => adminApi.post(`/admin/withdrawals/${id}/reverse`),
 };
 
 export const adminDepositAddressesApi = {

@@ -49,5 +49,16 @@ export function useAdminWithdrawals() {
     }
   };
 
-  return { withdrawals, loading, error, filters, setFilters, approve, reject, refresh: fetchWithdrawals };
+  const reverse = async (id: string) => {
+    try {
+      await adminWithdrawalsApi.reverse(id);
+      await fetchWithdrawals();
+      return true;
+    } catch (err: any) {
+      setError(err?.message || 'Failed to reverse withdrawal');
+      return false;
+    }
+  };
+
+  return { withdrawals, loading, error, filters, setFilters, approve, reject, reverse, refresh: fetchWithdrawals };
 }

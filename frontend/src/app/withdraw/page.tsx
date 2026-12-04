@@ -10,6 +10,7 @@ interface WithdrawableAsset {
   name: string;
   symbol: string;
   balance: number;
+  usdPrice: number;
   feeRate: number;
 }
 
@@ -20,13 +21,45 @@ interface WithdrawalEligibility {
   remaining_deposit: number;
 }
 
+const SUPPORTED_PAYOUT_ASSETS: Array<{ symbol: string; name: string }> = [
+  { symbol: 'USDT', name: 'Tether' },
+  { symbol: 'BTC', name: 'Bitcoin' },
+  { symbol: 'ETH', name: 'Ethereum' },
+  { symbol: 'USDC', name: 'USD Coin' },
+  { symbol: 'SOL', name: 'Solana' },
+  { symbol: 'BNB', name: 'BNB' },
+  { symbol: 'TRX', name: 'TRON' },
+  { symbol: 'LTC', name: 'Litecoin' },
+  { symbol: 'XRP', name: 'XRP' },
+  { symbol: 'USD', name: 'US Dollar' },
+];
+
+const FALLBACK_PRICES: Record<string, number> = {
+  USD: 1,
+  USDT: 1,
+  USDC: 1,
+  DAI: 1,
+  BUSD: 1,
+  BTC: 95000,
+  ETH: 3500,
+  SOL: 200,
+  BNB: 600,
+  TRX: 0.2,
+  LTC: 100,
+  XRP: 2,
+};
+
 const NETWORK_OPTIONS: Record<string, string[]> = {
-  USD: ['USDT (TRC20)', 'USDT (ERC20)', 'USDT (BEP20)', 'BITCOIN'],
-  USDT: ['TRC20', 'ERC20', 'BEP20'],
-  USDC: ['ERC20', 'TRC20', 'SOLANA'],
+  USDT: ['TRC20', 'ERC20', 'BEP20', 'SOLANA'],
   BTC: ['BITCOIN'],
   ETH: ['ERC20'],
+  USDC: ['ERC20', 'TRC20', 'BEP20', 'SOLANA'],
+  SOL: ['SOLANA'],
+  BNB: ['BEP20'],
   TRX: ['TRON'],
+  LTC: ['LITECOIN'],
+  XRP: ['RIPPLE'],
+  USD: ['USDT (TRC20)', 'USDT (ERC20)', 'USDT (BEP20)', 'BITCOIN'],
   BCH: ['BCH_MAINNET'],
 };
 
@@ -34,9 +67,57 @@ function getNetworksForAsset(symbol: string): string[] {
   return NETWORK_OPTIONS[symbol.toUpperCase()] || ['ERC20', 'TRC20', 'BEP20'];
 }
 
+function validateWalletAddress(network: string, rawAddress: string): string | null {
+  const addr = rawAddress.trim();
+  if (!addr) return null;
+  const net = (network || '').toUpperCase().trim();
+
+  const isTrc20 = /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(addr);
+  const isEvm = /^0x[a-fA-F0-9]{40}$/.test(addr);
+  const isBtc = /^(1[a-km-zA-HJ-NP-Z1-9]{25,34}|3[a-km-zA-HJ-NP-Z1-9]{25,34}|bc1[a-zA-HJ-NP-Z0-9]{25,62})$/.test(addr);
+  const isSol = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(addr) && !addr.startsWith('0x');
+  const isLtc = /^([LM3][a-km-zA-HJ-NP-Z1-9]{26,33}|ltc1[a-z0-9]{39,59})$/.test(addr);
+  const isXrp = /^r[1-9A-HJ-NP-Za-km-z]{24,34}$/.test(addr);
+
+  const hint = () => {
+    if (isEvm) return 'That looks like an ERC20/BEP20 (0x...) address';
+    if (isTrc20) return 'That looks like a TRC20/TRON (T...) address';
+    if (isBtc) return 'That looks like a Bitcoin address';
+    if (isXrp) return 'That looks like an XRP (r...) address';
+    return 'Invalid wallet address format';
+  };
+
+  if (net.includes('TRC20') || net === 'TRON') {
+    if (!isTrc20) {
+      return `${hint()}, not a TRC20/TRON address. TRC20/TRON addresses must start with 'T' and be 34 characters long.`;
+    }
+  } else if (net.includes('ERC20') || net.includes('BEP20') || net === 'ETHEREUM') {
+    if (!isEvm) {
+      return `${hint()}, not an ${net} address. ${net} addresses must start with '0x' followed by 40 hex characters.`;
+    }
+  } else if (net.includes('BITCOIN') || net === 'BTC') {
+    if (!isBtc) {
+      return `${hint()}, not a Bitcoin address. Bitcoin addresses start with '1', '3', or 'bc1'.`;
+    }
+  } else if (net.includes('SOLANA') || net === 'SOL') {
+    if (!isSol) {
+      return `${hint()}, not a Solana address. Solana addresses are 32–44 Base58 characters.`;
+    }
+  } else if (net.includes('LITECOIN') || net === 'LTC') {
+    if (!isLtc) {
+      return `${hint()}, not a Litecoin address. LTC addresses start with 'L', 'M', '3', or 'ltc1'.`;
+    }
+  } else if (net.includes('RIPPLE') || net === 'XRP') {
+    if (!isXrp) {
+      return `${hint()}, not an XRP address. XRP addresses start with 'r' and are 25–35 characters long.`;
+    }
+  }
+  return null;
+}
+
 export default function WithdrawPage() {
-  const [selectedAsset, setSelectedAsset] = useState('USD');
-  const [selectedNetwork, setSelectedNetwork] = useState('USDT (TRC20)');
+  const [selectedAsset, setSelectedAsset] = useState('USDT');
+  const [selectedNetwork, setSelectedNetwork] = useState('TRC20');
   const [amount, setAmount] = useState('');
   const [address, setAddress] = useState('');
   const [twoFACode, setTwoFACode] = useState('');
@@ -52,36 +133,68 @@ export default function WithdrawPage() {
     if (!user?.id) return;
     setLoading(true);
     try {
-      const [assetsRes, eligRes]: [any, any] = await Promise.all([
+      const [assetsRes, eligRes, pricesRes]: [any, any, any] = await Promise.all([
         api.get(`/funds/assets?userId=${encodeURIComponent(user.id)}`),
         api.get('/withdrawals/eligibility').catch(() => null),
+        api.get('/markets/prices').catch(() => []),
       ]);
       if (eligRes) {
         setEligibility(eligRes?.data ?? eligRes);
       }
       const rawAssets: any[] = assetsRes?.assets || assetsRes?.data?.assets || [];
+      const priceMap: Record<string, number> = { ...FALLBACK_PRICES };
+      const priceList = Array.isArray(pricesRes) ? pricesRes : (pricesRes?.data || []);
+      for (const p of priceList) {
+        if (p?.symbol && Number(p?.current_price) > 0) {
+          priceMap[String(p.symbol).toUpperCase()] = Number(p.current_price);
+        }
+      }
 
-      const getAssetName = (symbol: string, fallbackName?: string) => {
-        const names: Record<string, string> = {
-          USD: 'US Dollar',
-          USDT: 'Tether',
-          USDC: 'USD Coin',
-          BTC: 'Bitcoin',
-          ETH: 'Ethereum',
-          TRX: 'TRON',
-          BCH: 'Bitcoin Cash',
-        };
-        return names[symbol.toUpperCase()] || fallbackName || symbol;
-      };
+      const usdEntry = rawAssets.find((a: any) => String(a.symbol).toUpperCase() === 'USD');
+      const usdAvailable = Number(usdEntry?.available ?? 0);
 
-      const formattedAssets: WithdrawableAsset[] = rawAssets
-        .filter((a: any) => Number(a.available ?? 0) > 0)
-        .map((a: any) => ({
-          name: getAssetName(a.symbol, a.name),
-          symbol: String(a.symbol).toUpperCase(),
-          balance: Number(a.available ?? 0),
-          feeRate: 0.001,
-        }));
+      const directMap = new Map<string, { name: string; balance: number }>();
+      for (const a of rawAssets) {
+        const sym = String(a.symbol).toUpperCase();
+        const avail = Number(a.available ?? 0);
+        if (avail > 0) {
+          directMap.set(sym, { name: a.name || sym, balance: avail });
+        }
+      }
+
+      const formattedAssets: WithdrawableAsset[] = [];
+      const seen = new Set<string>();
+
+      for (const item of SUPPORTED_PAYOUT_ASSETS) {
+        const sym = item.symbol;
+        const unitPrice = priceMap[sym] || 1;
+        const directBal = directMap.get(sym)?.balance ?? 0;
+        const convertibleBal = usdAvailable > 0 && unitPrice > 0 ? usdAvailable / unitPrice : 0;
+        const bal = sym === 'USD' ? usdAvailable : (directBal > 0 ? directBal : convertibleBal);
+        if (bal > 0) {
+          formattedAssets.push({
+            name: item.name,
+            symbol: sym,
+            balance: bal,
+            usdPrice: unitPrice,
+            feeRate: 0.001,
+          });
+          seen.add(sym);
+        }
+      }
+
+      // Include any extra positive UserAssets not in SUPPORTED_PAYOUT_ASSETS
+      for (const [sym, info] of directMap.entries()) {
+        if (!seen.has(sym) && info.balance > 0) {
+          formattedAssets.push({
+            name: info.name,
+            symbol: sym,
+            balance: info.balance,
+            usdPrice: priceMap[sym] || 1,
+            feeRate: 0.001,
+          });
+        }
+      }
 
       setAssets(formattedAssets);
       if (formattedAssets.length > 0) {
@@ -123,6 +236,8 @@ export default function WithdrawPage() {
   const validAmount = Number.isFinite(parsedAmount) && parsedAmount > 0 ? parsedAmount : 0;
   const feeAmount = currentAsset ? validAmount * currentAsset.feeRate : 0;
   const netAmount = Math.max(0, validAmount - feeAmount);
+  const usdEquivalent = currentAsset ? validAmount * currentAsset.usdPrice : 0;
+  const addressError = validateWalletAddress(selectedNetwork, address);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -132,6 +247,10 @@ export default function WithdrawPage() {
     if (!currentAsset) return;
     if (!address.trim()) {
       setError('Please enter a valid recipient address.');
+      return;
+    }
+    if (addressError) {
+      setError(addressError);
       return;
     }
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
@@ -334,9 +453,17 @@ export default function WithdrawPage() {
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
                 placeholder={`Paste your ${selectedNetwork} destination address`}
-                className="w-full bg-bg-tertiary border border-color-border rounded px-4 py-3 focus:outline-none focus:border-color-primary transition text-text-primary"
+                className={`w-full bg-bg-tertiary border rounded px-4 py-3 focus:outline-none transition text-text-primary ${
+                  addressError ? 'border-color-danger focus:border-color-danger' : 'border-color-border focus:border-color-primary'
+                }`}
                 required
               />
+              {addressError && (
+                <p className="mt-2 text-xs text-color-danger font-medium flex items-center gap-1.5">
+                  <i className="pi pi-exclamation-triangle text-[11px]"></i>
+                  <span>{addressError}</span>
+                </p>
+              )}
             </div>
 
             <div className="bg-bg-secondary border border-color-border p-6 rounded-lg">
@@ -364,7 +491,7 @@ export default function WithdrawPage() {
                 <div className="absolute right-4 top-2 text-xs flex flex-col items-end">
                   <button
                     type="button"
-                    onClick={() => currentAsset && setAmount(currentAsset.balance.toString())}
+                    onClick={() => currentAsset && setAmount(Number(currentAsset.balance.toFixed(6)).toString())}
                     className="text-color-primary hover:text-color-primary-hover font-bold mb-0.5"
                   >
                     MAX
@@ -372,6 +499,11 @@ export default function WithdrawPage() {
                   <span className="text-text-tertiary font-bold">{currentAsset.symbol}</span>
                 </div>
               </div>
+              {validAmount > 0 && currentAsset.symbol !== 'USD' && (
+                <p className="mt-2 text-xs text-text-tertiary font-mono">
+                  ≈ ${usdEquivalent.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
+                </p>
+              )}
             </div>
 
             <div className="bg-bg-secondary border border-color-border p-6 rounded-lg">
